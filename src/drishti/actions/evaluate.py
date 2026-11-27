@@ -3,6 +3,9 @@
     uv run python -m drishti.actions.evaluate --data-root data/rwf2000 \\
         --model models/videomae_fight --output results/phase4_eval.json
 
+Confidence intervals are given twice: resampling clips, and resampling whole source videos, which
+allows for clips of one video being right or wrong together.
+
 The select numbers are only honest for a model that was not trained on the select clips.
 """
 
@@ -73,23 +76,40 @@ def expected_calibration_error(labels: np.ndarray, probs: np.ndarray, n_bins: in
     return float(error)
 
 
-def bootstrap_f1_ci(
+def bootstrap_ci(
     labels: np.ndarray,
     preds: np.ndarray,
+    groups: np.ndarray | None = None,
     n_resamples: int = BOOTSTRAP_RESAMPLES,
     confidence: float = 0.95,
     seed: int = 0,
-) -> tuple[float, float]:
-    """Percentile bootstrap interval for macro-F1, resampling clips with replacement."""
+) -> dict[str, list[float]]:
+    """Percentile bootstrap intervals for macro-F1 and accuracy.
+
+    Without `groups`, clips are resampled with replacement. With `groups` (one id per clip), whole
+    groups are resampled and every clip of a drawn group comes with it (cluster bootstrap).
+    """
     labels, preds = np.asarray(labels), np.asarray(preds)
+    if groups is None:
+        groups = np.arange(len(labels))
+    if len(groups) != len(labels):
+        raise ValueError(f"need one group per clip, got {len(groups)} for {len(labels)} clips")
+    _, group_of_clip = np.unique(np.asarray(groups), return_inverse=True)
+    members = [np.flatnonzero(group_of_clip == g) for g in range(group_of_clip.max() + 1)]
+
     rng = np.random.default_rng(seed)
-    scores = []
+    f1_scores, accuracies = [], []
     for _ in range(n_resamples):
-        sample = rng.integers(0, len(labels), size=len(labels))
-        scores.append(macro_f1(labels[sample], preds[sample]))
+        drawn = rng.integers(0, len(members), size=len(members))
+        sample = np.concatenate([members[g] for g in drawn])
+        f1_scores.append(macro_f1(labels[sample], preds[sample]))
+        accuracies.append(float(np.mean(labels[sample] == preds[sample])))
+
     tail = (1 - confidence) / 2 * 100
-    low, high = np.percentile(scores, [tail, 100 - tail])
-    return float(low), float(high)
+    return {
+        name: [float(v) for v in np.percentile(scores, [tail, 100 - tail])]
+        for name, scores in (("macro_f1", f1_scores), ("accuracy", accuracies))
+    }
 
 
 def choose_threshold(
@@ -126,13 +146,15 @@ def choose_threshold(
 def compute_metrics(
     labels: np.ndarray,
     probs: np.ndarray,
+    source_ids: np.ndarray,
     threshold: float = DEFAULT_THRESHOLD,
     n_resamples: int = BOOTSTRAP_RESAMPLES,
     seed: int = 0,
 ) -> dict:
     """All report metrics for fight probabilities against 0/1 labels.
 
-    ROC-AUC, PR-AUC, recall at 90% precision and ECE ignore `threshold`.
+    `source_ids` names the source video of each clip. ROC-AUC, PR-AUC, recall at 90% precision and
+    ECE ignore `threshold`.
     """
     labels, probs = np.asarray(labels), np.asarray(probs, dtype=float)
     if labels.shape != probs.shape or labels.size == 0:
@@ -145,10 +167,12 @@ def compute_metrics(
     preds = predict_labels(probs, threshold)
     return {
         "n": int(labels.size),
+        "n_sources": len(set(source_ids)),
         "threshold": float(threshold),
         "accuracy": float(accuracy_score(labels, preds)),
         "macro_f1": macro_f1(labels, preds),
-        "macro_f1_ci95": list(bootstrap_f1_ci(labels, preds, n_resamples, seed=seed)),
+        "ci95_clip": bootstrap_ci(labels, preds, n_resamples=n_resamples, seed=seed),
+        "ci95_source": bootstrap_ci(labels, preds, source_ids, n_resamples=n_resamples, seed=seed),
         "roc_auc": float(roc_auc_score(labels, probs)),
         "pr_auc": float(average_precision_score(labels, probs)),
         "fight_recall_at_90_precision": recall_at_precision(labels, probs),
@@ -173,19 +197,23 @@ def predict_probabilities(model: nn.Module, loader: DataLoader, device: torch.de
 
 
 def build_report(
-    select: tuple[np.ndarray, np.ndarray],
-    test: tuple[np.ndarray, np.ndarray],
+    select: tuple[np.ndarray, np.ndarray, list[str]],
+    test: tuple[np.ndarray, np.ndarray, list[str]],
     criterion: str = "f1",
     n_resamples: int = BOOTSTRAP_RESAMPLES,
 ) -> dict:
-    """`select` and `test` are (labels, probs). The threshold is chosen on `select` only."""
-    threshold = choose_threshold(*select, criterion=criterion)
+    """`select` and `test` are (labels, probs, source_ids). The threshold is chosen on `select` only."""
+    threshold = choose_threshold(select[0], select[1], criterion=criterion)
+
+    def measure(run: tuple, at: float) -> dict:
+        return compute_metrics(*run, threshold=at, n_resamples=n_resamples)
+
     return {
         "threshold": threshold,
         "threshold_criterion": criterion,
-        "select": compute_metrics(*select, threshold=threshold, n_resamples=n_resamples),
-        "test": compute_metrics(*test, threshold=threshold, n_resamples=n_resamples),
-        "test_at_0.5": compute_metrics(*test, threshold=DEFAULT_THRESHOLD, n_resamples=n_resamples),
+        "select": measure(select, threshold),
+        "test": measure(test, threshold),
+        "test_at_0.5": measure(test, DEFAULT_THRESHOLD),
     }
 
 
@@ -208,7 +236,7 @@ def main() -> None:
         loader = DataLoader(
             dataset, batch_size=args.batch_size, num_workers=args.num_workers, collate_fn=collate_clips
         )
-        runs[split] = predict_probabilities(model, loader, device)
+        runs[split] = (*predict_probabilities(model, loader, device), dataset.source_ids)
         if split == "test":
             test_set = dataset
 
@@ -218,8 +246,8 @@ def main() -> None:
         "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         **build_report(runs["select"], runs["test"], criterion=args.criterion),
         "test_predictions": [
-            {"path": source, "label": int(label), "fight_probability": float(prob)}
-            for source, label, prob in zip(test_set.sources, *runs["test"], strict=True)
+            {"path": path, "source_id": source, "label": int(label), "fight_probability": float(prob)}
+            for path, label, prob, source in zip(test_set.sources, *runs["test"], strict=True)
         ],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

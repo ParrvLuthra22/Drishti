@@ -45,7 +45,9 @@ class RWF2000Dataset(Dataset):
         self.transform = transform
 
         manifest = self.root / MANIFEST_FILE
-        # `sources` holds the original video for each sample, for reviewing mistakes.
+        # `sources` holds the original video for each sample, for reviewing mistakes. `source_ids`
+        # names the longer video each clip was cut from; only the manifest knows it.
+        self.source_ids: list[str] | None = None
         if manifest.is_file():
             self.samples, self.sources = self._samples_from_manifest(manifest)
             self._log_skipped_clips()
@@ -71,6 +73,7 @@ class RWF2000Dataset(Dataset):
                 raise FileNotFoundError(f"listed in {manifest} but missing: {array}")
             samples.append((str(array if array.is_file() else video), row["label"]))
             sources.append(str(video if video.is_file() else array))
+        self.source_ids = [row["source_id"] for row in rows]
         return samples, sources
 
     def _log_skipped_clips(self) -> None:

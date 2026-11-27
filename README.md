@@ -106,7 +106,7 @@ uv run python scripts/extract_rwf2000.py
 uv run python scripts/predecode_rwf2000.py
 # source-video overlap report -> docs/rwf2000_leakage.md
 uv run python scripts/report_rwf2000_leakage.py
-# threshold chosen on select, metrics reported on test
+# threshold chosen on select; test metrics with clip-level and source-level 95% CIs
 uv run python -m drishti.actions.evaluate --model models/videomae_fight
 # misclassified test clips, most confident first
 uv run python scripts/analyze_errors.py

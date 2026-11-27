@@ -216,6 +216,7 @@ def test_predecode_writes_three_way_manifest(video_root: Path, tmp_path: Path) -
     video, label = dataset[0]
     assert dataset.samples[0][0].endswith(".npy")
     assert dataset.sources[0].endswith(".avi")
+    assert dataset.source_ids == [r["source_id"] for r in rows if r["split"] == "select"]
     assert tuple(video.shape) == (3, 16, 224, 224)
     assert label in (0, 1)
     with pytest.raises(ValueError, match="no clips for split"):

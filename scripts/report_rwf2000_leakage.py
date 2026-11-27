@@ -32,6 +32,8 @@ def summarize(name_map: dict[str, str]) -> dict:
         return {
             "clips": len(selected),
             "sources": len(sizes),
+            "multi_sources": sum(n > 1 for n in sizes),
+            "multi_clips": sum(n for n in sizes if n > 1),
             "min": min(sizes),
             "median": statistics.median(sizes),
             "max": max(sizes),
@@ -55,7 +57,10 @@ def summarize(name_map: dict[str, str]) -> dict:
         "val_clips_shared": Counter(c[2] for c in val if c[3] in shared),
         "train_clips_shared": Counter(c[2] for c in train if c[3] in shared),
         "val_clips": Counter(c[2] for c in val),
-        "cross_class_sources": len(by_class["Fight"] & by_class["NonFight"]),
+        "cross_class": {
+            source: Counter((c[1], c[2]) for c in clips if c[3] == source)
+            for source in sorted(by_class["Fight"] & by_class["NonFight"])
+        },
         "split": Counter(("select" if c[0] in select else "train", c[2]) for c in train),
         "split_sources_shared": len(
             {c[3] for c in train if c[0] in select} & {c[3] for c in train if c[0] not in select}
@@ -78,11 +83,14 @@ def to_markdown(summary: dict, origin: str) -> str:
         "",
         "## Clips per source",
         "",
-        "| Set | Clips | Unique sources | Min | Median | Max |",
-        "|-----|------:|---------------:|----:|-------:|----:|",
+        "| Set | Clips | Unique sources | Sources with >1 clip | Clips in those | Min | Median | Max |",
+        "|-----|------:|---------------:|---------------------:|---------------:|----:|-------:|----:|",
     ]
     lines += [
-        f"| {name} | {s['clips']} | {s['sources']} | {s['min']} | {s['median']:g} | {s['max']} |"
+        (
+            f"| {name} | {s['clips']} | {s['sources']} | {s['multi_sources']} | {s['multi_clips']} "
+            f"| {s['min']} | {s['median']:g} | {s['max']} |"
+        )
         for name, s in summary["stats"].items()
     ]
     lines += [
@@ -97,7 +105,7 @@ def to_markdown(summary: dict, origin: str) -> str:
         + ", ".join(f"{val_shared[c]} of {val_clips[c]} {c}" for c in CLASSES)
         + ".",
         f"- {sum(summary['train_clips_shared'].values())} train clips come from those shared sources.",
-        f"- {summary['cross_class_sources']} source_ids have both Fight and NonFight clips.",
+        f"- {len(summary['cross_class'])} source_ids have both Fight and NonFight clips (listed below).",
         "",
         "The official val set is used unchanged as `test`, so any overlap above remains in the test numbers.",
         "",
@@ -125,6 +133,20 @@ def to_markdown(summary: dict, origin: str) -> str:
     lines += ["", f"source_ids in both train and select: {summary['split_sources_shared']}.", ""]
     if shared:
         lines += ["## Shared source_ids", ""] + [f"- `{s}`" for s in shared] + [""]
+
+    columns = [(split, name) for split in ("train", "val") for name in CLASSES]
+    lines += [
+        "## Sources with both labels",
+        "",
+        "Clip counts per official split and class.",
+        "",
+        "| source_id | " + " | ".join(f"{split} {name}" for split, name in columns) + " |",
+        "|---|" + "---:|" * len(columns),
+    ]
+    for source, counts in summary["cross_class"].items():
+        cell = source.replace("|", "\\|")
+        lines.append(f"| `{cell}` | " + " | ".join(str(counts[key]) for key in columns) + " |")
+    lines.append("")
     return "\n".join(lines)
 
 
