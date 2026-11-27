@@ -23,6 +23,7 @@
 - Checkpoint: Parrv/drishti-fight-detector on HuggingFace Hub
 
 ## Notes
+- These figures predate the train/select/test split: the best epoch was chosen on the same 400 clips that are reported here, so they are likely optimistic
 - 24 clips skipped during extraction (Cyrillic filenames too long for Linux FS)
 - Slight overfitting visible from epoch 3 (train acc 99.9% vs val 88.8%)
 - Production deployment: load from HuggingFace Hub, run on 16-frame clips

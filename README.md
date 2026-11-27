@@ -1,5 +1,5 @@
 ![CI](https://github.com/ParrvLuthra22/Drishti/actions/workflows/ci.yml/badge.svg)
-![Tests](https://img.shields.io/badge/tests-76%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-95%20passing-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -42,7 +42,7 @@ The perception loop (detect → track → analyse) runs on the main thread at ab
 | Fight detection | Training time | 62.5 min | Free Colab T4 GPU |
 | Tracking | ID persistence | ByteTrack | Maintains person IDs across full video duration |
 | Anomaly detection | Threshold | Held-out calibration | mean + 3σ on 200 unseen frames |
-| System | Test coverage | 76 tests | Unit + integration, all passing |
+| System | Test coverage | 95 tests | Unit + integration, all passing |
 
 Fight-detection details are in [`docs/phase4_results.md`](docs/phase4_results.md) and the [model card](docs/model_card.md). The model is published at `Parrv/drishti-fight-detector` on the Hugging Face Hub.
 
@@ -95,6 +95,23 @@ uv run python scripts/demo_yolo_webcam.py \
 
 Open http://localhost:3000. `--source` is a webcam index, a video file or an RTSP URL (default `1`, the laptop webcam on the development machine). Add `--heatmap` to blend the crowd heatmap onto the video, and `--no-visualize` to run headless.
 
+## Fight-detector data and evaluation
+
+With the RWF-2000 zip at `data/rwf2000.zip`:
+
+```bash
+# 800/800 train and 200/200 val clips under short, safe names
+uv run python scripts/extract_rwf2000.py
+# 32 frames per clip as .npy, plus manifest.csv (train / select / test); about 22 GB
+uv run python scripts/predecode_rwf2000.py
+# threshold chosen on select, metrics reported on test
+uv run python -m drishti.actions.evaluate --model models/videomae_fight
+# misclassified test clips, most confident first
+uv run python scripts/analyze_errors.py
+```
+
+`select` is a stratified 15% of the official train set (seed 42) and `test` is the official val set. The trainer fits on `train` and picks the best epoch on `select`.
+
 ## Tech stack
 
 | Component | Technology |
@@ -143,7 +160,7 @@ The publisher exists and is tested in isolation but is not connected to the live
 
 ## Test suite
 
-76 tests, all passing.
+95 tests pass; 4 more run only when RWF-2000 is available.
 `uv run pytest tests/ -v`
 
 ## Phase progress

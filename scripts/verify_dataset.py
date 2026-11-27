@@ -1,10 +1,12 @@
 import os
 import random
 import time
+from pathlib import Path
 
 from rich.console import Console
 
 from drishti.actions.dataset import RWF2000Dataset
+from drishti.actions.splits import MANIFEST_FILE
 
 console = Console()
 
@@ -17,9 +19,10 @@ EXPECTED_MIN, EXPECTED_MAX = -2.12, 2.65
 
 def main() -> int:
     train = RWF2000Dataset(ROOT, split="train")
-    val = RWF2000Dataset(ROOT, split="val")
+    held_out = "test" if (Path(ROOT).expanduser() / MANIFEST_FILE).is_file() else "val"
+    val = RWF2000Dataset(ROOT, split=held_out)
     console.print(f"train class counts: {train.class_counts()}")
-    console.print(f"val class counts:   {val.class_counts()}")
+    console.print(f"{held_out} class counts: {val.class_counts()}")
 
     video, label = train[0]
     console.print("\n[bold]train[0][/bold]")

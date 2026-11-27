@@ -14,6 +14,7 @@ from torch.utils.data import DataLoader
 from transformers import VideoMAEForVideoClassification, VideoMAEImageProcessor
 
 from drishti.actions.dataset import IMAGENET_MEAN, IMAGENET_STD, RWF2000Dataset
+from drishti.actions.splits import MANIFEST_FILE
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -109,7 +110,12 @@ class VideoMAETrainer:
         )
 
     def _get_dataloaders(self) -> tuple[DataLoader, DataLoader]:
-        return self._make_loader("train", shuffle=True), self._make_loader("val", shuffle=False)
+        # Epochs are chosen on "select"; "test" is never seen during training.
+        if not (Path(self.data_root).expanduser() / MANIFEST_FILE).is_file():
+            raise FileNotFoundError(
+                f"no {MANIFEST_FILE} in {self.data_root}; run scripts/predecode_rwf2000.py first"
+            )
+        return self._make_loader("train", shuffle=True), self._make_loader("select", shuffle=False)
 
     def _collate_fn(self, batch: list[tuple[torch.Tensor, int]]) -> tuple[torch.Tensor, torch.Tensor]:
         return collate_clips(batch)
@@ -271,9 +277,9 @@ class VideoMAETrainer:
     def evaluate(self, checkpoint_path: str) -> dict:
         state = torch.load(checkpoint_path, map_location=self.device)
         self.model.load_state_dict(state)
-        val = self._val_epoch(self._make_loader("val", shuffle=False))
+        val = self._val_epoch(self._make_loader("test", shuffle=False))
 
-        console.print(f"[bold]Val loss {val['loss']:.4f}  acc {val['acc']:.4f}  macro-F1 {val['f1']:.4f}[/bold]")
+        console.print(f"[bold]Test loss {val['loss']:.4f}  acc {val['acc']:.4f}  macro-F1 {val['f1']:.4f}[/bold]")
         console.print(val["report"])
         console.print("Confusion matrix (rows = true, cols = predicted; order NonFight, Fight):")
         console.print(val["confusion_matrix"])
