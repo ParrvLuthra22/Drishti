@@ -1,3 +1,4 @@
+import csv
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -8,7 +9,7 @@ import torch
 from rich.console import Console
 from torch.utils.data import Dataset
 
-from drishti.actions.splits import MANIFEST_FILE, read_manifest
+from drishti.actions.splits import DECODE_FAILURES_FILE, MANIFEST_FILE, read_manifest
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -26,7 +27,8 @@ IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 class RWF2000Dataset(Dataset):
     """RWF-2000 fight / non-fight clips, returned as (3, num_frames, 224, 224) tensors.
 
-    A pre-decoded .npy is used when present, otherwise the video is decoded on the fly.
+    A pre-decoded .npy is used when present, otherwise the video is decoded on the fly. Clips that
+    failed to pre-decode are not in the manifest, so they are not counted or served.
     """
 
     def __init__(
@@ -35,22 +37,18 @@ class RWF2000Dataset(Dataset):
         split: str = "train",
         num_frames: int = 16,
         transform: Callable[[torch.Tensor], torch.Tensor] | None = None,
-        strict: bool = False,
     ) -> None:
-        """`transform`, if given, is applied to the normalised (3, T, H, W) tensor.
-
-        `strict` raises on an unreadable clip instead of substituting zeros; use it for evaluation.
-        """
+        """`transform`, if given, is applied to the normalised (3, T, H, W) tensor."""
         self.root = Path(root).expanduser()
         self.split = split
         self.num_frames = num_frames
         self.transform = transform
-        self.strict = strict
 
         manifest = self.root / MANIFEST_FILE
         # `sources` holds the original video for each sample, for reviewing mistakes.
         if manifest.is_file():
             self.samples, self.sources = self._samples_from_manifest(manifest)
+            self._log_skipped_clips()
         else:
             self.samples = self._samples_from_folders()
             self.sources = [path for path, _ in self.samples]
@@ -74,6 +72,16 @@ class RWF2000Dataset(Dataset):
             samples.append((str(array if array.is_file() else video), row["label"]))
             sources.append(str(video if video.is_file() else array))
         return samples, sources
+
+    def _log_skipped_clips(self) -> None:
+        """Repeat the pre-decode failures of this split, so they show up in the training log."""
+        failures = self.root / DECODE_FAILURES_FILE
+        if not failures.is_file():
+            return
+        with failures.open(newline="", encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                if row["split"] == self.split:
+                    logger.warning("excluded from %s: %s (%s)", self.split, row["path"], row["reason"])
 
     def _samples_from_folders(self) -> list[tuple[str, int]]:
         split_dir = self.root / self.split
@@ -106,10 +114,8 @@ class RWF2000Dataset(Dataset):
         else:
             frames = self._load_frames(clip_path)
         if frames is None:
-            if self.strict:
-                raise RuntimeError(f"could not decode {clip_path}")
-            # Unreadable or too-short clip: return zeros with label 0 rather than crash a training run.
-            return torch.zeros(3, self.num_frames, IMAGE_SIZE, IMAGE_SIZE), 0
+            # Never substitute a blank clip: it would train or score a made-up example.
+            raise RuntimeError(f"could not decode {clip_path}; run scripts/predecode_rwf2000.py to exclude it")
 
         video = (frames.astype(np.float32) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD  # (T, H, W, 3)
         tensor = torch.from_numpy(video).permute(3, 0, 1, 2).contiguous()  # (3, T, H, W)

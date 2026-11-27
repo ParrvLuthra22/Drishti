@@ -16,6 +16,8 @@ from pathlib import Path, PurePosixPath
 from rich.console import Console
 from rich.table import Table
 
+from drishti.actions.splits import EXTRACTION_MAP_FILE as NAME_MAP_FILE
+
 console = Console()
 
 SPLITS = {"train": "train", "val": "val"}
@@ -26,7 +28,6 @@ TARGET_COUNTS = {
     ("val", "Fight"): 200,
     ("val", "NonFight"): 200,
 }
-NAME_MAP_FILE = "extraction_map.csv"
 
 
 def is_clip(info: zipfile.ZipInfo) -> bool:

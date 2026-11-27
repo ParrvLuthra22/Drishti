@@ -104,13 +104,15 @@ With the RWF-2000 zip at `data/rwf2000.zip`:
 uv run python scripts/extract_rwf2000.py
 # 32 frames per clip as .npy, plus manifest.csv (train / select / test); about 22 GB
 uv run python scripts/predecode_rwf2000.py
+# source-video overlap report -> docs/rwf2000_leakage.md
+uv run python scripts/report_rwf2000_leakage.py
 # threshold chosen on select, metrics reported on test
 uv run python -m drishti.actions.evaluate --model models/videomae_fight
 # misclassified test clips, most confident first
 uv run python scripts/analyze_errors.py
 ```
 
-`select` is a stratified 15% of the official train set (seed 42) and `test` is the official val set. The trainer fits on `train` and picks the best epoch on `select`.
+`select` is about 15% of the official train set (stratified by label, all clips of a source video on the same side, seed 42) and `test` is the official val set. The trainer fits on `train` and picks the best epoch on `select`. Clips that fail to decode are listed in `decode_failures.csv` and left out. See [the source overlap report](docs/rwf2000_leakage.md).
 
 ## Tech stack
 

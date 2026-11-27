@@ -204,7 +204,7 @@ def main() -> None:
     model = load_model(args.model)
     runs, test_set = {}, None
     for split in ("select", "test"):
-        dataset = RWF2000Dataset(args.data_root, split=split, strict=True)
+        dataset = RWF2000Dataset(args.data_root, split=split)
         loader = DataLoader(
             dataset, batch_size=args.batch_size, num_workers=args.num_workers, collate_fn=collate_clips
         )

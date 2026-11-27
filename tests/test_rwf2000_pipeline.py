@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from drishti.actions.dataset import RWF2000Dataset
-from drishti.actions.splits import read_manifest, stratified_holdout
+from drishti.actions.splits import grouped_holdout, read_manifest, source_id
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 LONG_NAME = "Драка_на_улице_" * 20  # far beyond the 255-byte file name limit
@@ -34,6 +34,18 @@ def write_video(path: Path, n_frames: int, width: int = 160, height: int = 90) -
     for i in range(n_frames):
         writer.write(np.full((height, width, 3), (i * 6) % 256, dtype=np.uint8))
     writer.release()
+
+
+def write_map(root: Path) -> None:
+    """An extraction map where every two consecutive clips of a folder share a source video."""
+    rows = []
+    for video in sorted(root.rglob("*.avi")):
+        split, class_name = video.parts[-3:-1]
+        index = len([r for r in rows if r[0].startswith(f"{split}/{class_name}/")])
+        original = f"RWF-2000/{split}/{class_name}/{split}-{class_name}-src{index // 2}_{index % 2}.avi"
+        rows.append((video.relative_to(root).as_posix(), original))
+    with (root / "extraction_map.csv").open("w", newline="", encoding="utf-8") as handle:
+        csv.writer(handle).writerows([("path", "original_name"), *rows])
 
 
 def make_zip(path: Path, members: dict[str, bytes]) -> Path:
@@ -105,18 +117,52 @@ def test_extraction_refuses_a_folder_with_other_clips(tmp_path: Path) -> None:
 
 # ── splits ──────────────────────────────────────────────────────────────────
 
-ITEMS = [(f"Fight_{i:04d}", 1) for i in range(800)] + [(f"NonFight_{i:04d}", 0) for i in range(800)]
+def grouped_items() -> list[tuple[str, int, str]]:
+    """800 clips per label in source videos of 1 to 9 clips."""
+    items = []
+    for label, name in enumerate(("NonFight", "Fight")):
+        clip, source = 0, 0
+        while clip < 800:
+            for _ in range(min(source % 9 + 1, 800 - clip)):
+                items.append((f"{name}_{clip:04d}", label, f"{name}-src{source}"))
+                clip += 1
+            source += 1
+    return items
 
 
-def test_holdout_is_stratified() -> None:
-    held_out = stratified_holdout(ITEMS, fraction=0.15, seed=42)
-    assert Counter(label for key, label in ITEMS if key in held_out) == {0: 120, 1: 120}
+def test_source_id_is_the_stem_before_the_final_number() -> None:
+    assert source_id("RWF-2000/train/Fight/-1l5631l3fg_0.avi") == "-1l5631l3fg"
+    assert source_id("d/val/Fight/0_DzLlklZa0_12.avi") == "0_DzLlklZa0"
+    assert source_id("d/val/Fight/Драка_на_улице_3.avi") == "Драка_на_улице"
+    assert source_id("no_number.avi") == "no_number"
+
+
+def test_no_source_appears_in_both_train_and_select() -> None:
+    items = grouped_items()
+    select = grouped_holdout(items)
+    train_sources = {group for key, _, group in items if key not in select}
+    select_sources = {group for key, _, group in items if key in select}
+    assert train_sources.isdisjoint(select_sources)
+
+    per_label = Counter(label for key, label, _ in items if key in select)
+    for label in (0, 1):
+        assert 0.13 <= per_label[label] / 800 <= 0.17
+
+
+def test_a_source_with_both_labels_stays_on_one_side() -> None:
+    items = [(f"clip{i}", i % 2, f"src{i // 4}") for i in range(400)]
+    select = grouped_holdout(items)
+    sides = {}
+    for key, _, group in items:
+        sides.setdefault(group, set()).add(key in select)
+    assert all(len(side) == 1 for side in sides.values())
 
 
 def test_holdout_is_reproducible_and_order_independent() -> None:
-    first = stratified_holdout(ITEMS, seed=42)
-    assert stratified_holdout(ITEMS[::-1], seed=42) == first
-    assert stratified_holdout(ITEMS, seed=43) != first
+    items = grouped_items()
+    first = grouped_holdout(items, seed=42)
+    assert grouped_holdout(items[::-1], seed=42) == first
+    assert grouped_holdout(items, seed=43) != first
 
 
 # ── pre-decoding and dataset ────────────────────────────────────────────────
@@ -129,6 +175,7 @@ def video_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
         for class_name in ("Fight", "NonFight"):
             for i in range(per_class):
                 write_video(root / split / class_name / f"{class_name}_{i:04d}.avi", n_frames=40)
+    write_map(root)
     return root
 
 
@@ -161,8 +208,11 @@ def test_predecode_writes_three_way_manifest(video_root: Path, tmp_path: Path) -
     for row in rows:
         assert (out / row["path"]).is_file() and (out / row["source"]).is_file()
         assert (row["split"] == "test") == row["path"].startswith("val/")
+        assert row["source_id"].startswith(row["path"].split("/")[0])
+    train_sources = {r["source_id"] for r in rows if r["split"] == "train"}
+    assert train_sources.isdisjoint(r["source_id"] for r in rows if r["split"] == "select")
 
-    dataset = RWF2000Dataset(str(out), split="select", strict=True)
+    dataset = RWF2000Dataset(str(out), split="select")
     video, label = dataset[0]
     assert dataset.samples[0][0].endswith(".npy")
     assert dataset.sources[0].endswith(".avi")
@@ -172,14 +222,46 @@ def test_predecode_writes_three_way_manifest(video_root: Path, tmp_path: Path) -
         RWF2000Dataset(str(out), split="val")
 
 
-def test_predecode_reports_failures_and_writes_no_manifest(tmp_path: Path) -> None:
+def test_corrupt_fight_clip_is_excluded_not_relabelled(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    for split, per_class in (("train", 8), ("val", 2)):
+        for class_name in ("Fight", "NonFight"):
+            for i in range(per_class):
+                write_video(tmp_path / split / class_name / f"{class_name}_{i:04d}.avi", n_frames=8)
+    corrupt = tmp_path / "val" / "Fight" / "Fight_0001.avi"
+    corrupt.write_bytes(b"not a video")
+    write_map(tmp_path)
+
+    rows = predecoder.predecode(tmp_path, tmp_path, fraction=0.25)
+
+    assert len(rows) == 19
+    assert "val/Fight/Fight_0001.npy" not in {r["path"] for r in read_manifest(tmp_path / "manifest.csv")}
+    assert "Fight_0001.avi" in caplog.text and "no frames could be decoded" in caplog.text
+    with (tmp_path / "decode_failures.csv").open(encoding="utf-8") as handle:
+        [failure] = list(csv.DictReader(handle))
+    assert (failure["path"], failure["label"], failure["split"]) == (str(corrupt), "1", "test")
+
+    caplog.clear()
+    dataset = RWF2000Dataset(str(tmp_path), split="test")
+    assert "Fight_0001.avi" in caplog.text
+    assert len(dataset) == 3
+    assert dataset.class_counts() == {"Fight": 1, "NonFight": 2}
+    for index in range(len(dataset)):
+        video, label = dataset[index]
+        assert label == int(Path(dataset.sources[index]).parent.name == "Fight")
+        assert video.abs().sum() > 0
+
+
+def test_predecode_replaces_a_truncated_array(tmp_path: Path) -> None:
     for split in ("train", "val"):
         for class_name in ("Fight", "NonFight"):
-            write_video(tmp_path / split / class_name / "ok.avi", n_frames=4)
-    (tmp_path / "train" / "Fight" / "broken.avi").write_bytes(b"not a video")
-    with pytest.raises(RuntimeError, match="broken.avi"):
-        predecoder.predecode(tmp_path, tmp_path)
-    assert not (tmp_path / "manifest.csv").exists()
+            for i in range(8):
+                write_video(tmp_path / split / class_name / f"{class_name}_{i:04d}.avi", n_frames=4)
+    write_map(tmp_path)
+    predecoder.predecode(tmp_path, tmp_path, fraction=0.25)
+    array = tmp_path / "val" / "Fight" / "Fight_0000.npy"
+    array.write_bytes(array.read_bytes()[:1000])
+    predecoder.predecode(tmp_path, tmp_path, fraction=0.25)
+    assert np.load(array).shape[0] == 32
 
 
 def test_dataset_prefers_npy_without_manifest(tmp_path: Path) -> None:
@@ -190,9 +272,9 @@ def test_dataset_prefers_npy_without_manifest(tmp_path: Path) -> None:
     assert [Path(p).suffix for p, _ in dataset.samples] == [".npy", ".avi"]
 
 
-def test_strict_dataset_raises_on_unreadable_clip(tmp_path: Path) -> None:
+def test_dataset_never_returns_a_blank_clip(tmp_path: Path) -> None:
     for class_name in ("Fight", "NonFight"):
         (tmp_path / "train" / class_name).mkdir(parents=True)
         (tmp_path / "train" / class_name / "bad.avi").write_bytes(b"junk")
     with pytest.raises(RuntimeError):
-        RWF2000Dataset(str(tmp_path), split="train", strict=True)[0]
+        RWF2000Dataset(str(tmp_path), split="train")[0]
