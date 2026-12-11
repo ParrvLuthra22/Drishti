@@ -37,3 +37,4 @@ models/
 auto.crt
 auto.key
 *.key
+demo/
