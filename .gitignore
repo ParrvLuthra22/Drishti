@@ -32,3 +32,8 @@ models/
 *.mp4
 *.pt
 *.pth
+
+# local TLS certs
+auto.crt
+auto.key
+*.key
