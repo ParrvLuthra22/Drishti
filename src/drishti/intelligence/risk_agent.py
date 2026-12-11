@@ -6,17 +6,29 @@ from typing import TypedDict
 
 from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 
 from drishti.crowd.analyser import CrowdMetrics
 
-# Read once at import so a local .env supplies ANTHROPIC_API_KEY; later changes to the environment win.
+# Read once at import so a local .env supplies the provider settings; later changes to the environment win.
 load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-LLM_MODEL = "claude-haiku-4-5"
+DEFAULT_PROVIDER = "groq"
+# provider -> (API key variable, model variable, default model)
+PROVIDERS = {
+    "groq": ("GROQ_API_KEY", "GROQ_MODEL", "openai/gpt-oss-20b"),
+    "nvidia": ("NVIDIA_API_KEY", "NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    "anthropic": ("ANTHROPIC_API_KEY", None, "claude-haiku-4-5"),
+}
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+LLM_MAX_TOKENS = 200
+GPT_OSS_MAX_TOKENS = 600  # gpt-oss always reasons first, and that counts against the limit
 FIGHT_ALERT_PROBABILITY = 0.5  # above this a fight alerts on its own (and adds a signal)
 ALERT_RISK_SCORE = 50.0
 SUMMARY_CACHE_TTL_S = 30.0  # reuse an LLM summary for the same situation this long
@@ -163,6 +175,37 @@ def _cache_key(state: DrishtiState) -> tuple:
     return (state["camera_id"], state["risk_level"], tuple(re.sub(r"\d+", "#", s) for s in state["signals"]))
 
 
+def llm_config() -> tuple[str, str]:
+    """The (provider, model) selected by the environment."""
+    provider = os.environ.get("LLM_PROVIDER", "").strip().lower() or DEFAULT_PROVIDER
+    if provider not in PROVIDERS:
+        raise ValueError(f"unknown LLM_PROVIDER {provider!r}; use one of {', '.join(PROVIDERS)}")
+    _, model_var, default_model = PROVIDERS[provider]
+    model = os.environ.get(model_var, "").strip() if model_var else ""
+    return provider, model or default_model
+
+
+def _build_llm() -> BaseChatModel:
+    provider, model = llm_config()
+    key_var = PROVIDERS[provider][0]
+    api_key = os.environ.get(key_var)
+    if not api_key:
+        raise RuntimeError(f"{key_var} is not set")
+
+    common = {"model": model, "temperature": 0, "timeout": 15, "max_retries": 1}
+    if provider == "groq":
+        if model.startswith("openai/gpt-oss"):
+            return ChatGroq(**common, max_tokens=GPT_OSS_MAX_TOKENS, reasoning_effort="low")
+        return ChatGroq(**common, max_tokens=LLM_MAX_TOKENS)
+    if provider == "nvidia":
+        # Sent in the raw body: ChatOpenAI would rename max_tokens to max_completion_tokens.
+        body: dict = {"max_tokens": LLM_MAX_TOKENS}
+        if "nemotron" in model:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        return ChatOpenAI(**common, base_url=NVIDIA_BASE_URL, api_key=api_key, extra_body=body)
+    return ChatAnthropic(**common, max_tokens=LLM_MAX_TOKENS)
+
+
 def generate_summary(state: DrishtiState) -> dict:
     key = _cache_key(state)
     cached = _summary_cache.get(key)
@@ -179,9 +222,7 @@ def generate_summary(state: DrishtiState) -> dict:
     )
 
     try:
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            raise RuntimeError("ANTHROPIC_API_KEY is not set")
-        llm = ChatAnthropic(model=LLM_MODEL, max_tokens=200, temperature=0, timeout=15, max_retries=1)
+        llm = _build_llm()
         response = llm.invoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=human)])
         incident_summary, recommended_action = _parse_summary(_message_text(response.content))
         if not incident_summary:

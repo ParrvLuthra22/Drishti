@@ -1,5 +1,5 @@
 ![CI](https://github.com/ParrvLuthra22/Drishti/actions/workflows/ci.yml/badge.svg)
-![Tests](https://img.shields.io/badge/tests-95%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-111%20passing-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -22,7 +22,7 @@ Camera → Detector → Tracker → CrowdAnalyser
  (OpenCV) (YOLOv8n) (ByteTrack) (density · flow · zones · heatmap)
                                     │
                                     ▼
-              VideoMAE ───────→ RiskAgent (LangGraph) ──→ Claude Haiku summary
+              VideoMAE ───────→ RiskAgent (LangGraph) ──→ LLM summary
               (fight prob.)         ▲        │                (rule-based fallback)
               Autoencoder ──────────┘        ▼
               (scene anomaly)         Dashboard API (FastAPI :8002)
@@ -42,7 +42,7 @@ The perception loop (detect → track → analyse) runs on the main thread at ab
 | Fight detection | Training time | 62.5 min | Free Colab T4 GPU |
 | Tracking | ID persistence | ByteTrack | Maintains person IDs across full video duration |
 | Anomaly detection | Threshold | Held-out calibration | mean + 3σ on 200 unseen frames |
-| System | Test coverage | 95 tests | Unit + integration, all passing |
+| System | Test coverage | 111 tests | Unit + integration, all passing |
 
 Fight-detection details are in [`docs/phase4_results.md`](docs/phase4_results.md) and the [model card](docs/model_card.md). The model is published at `Parrv/drishti-fight-detector` on the Hugging Face Hub.
 
@@ -70,7 +70,15 @@ cp .env.example .env
 # Add your API keys to .env
 ```
 
-- `ANTHROPIC_API_KEY` enables LLM incident summaries. Without it the agent uses a rule-based summary.
+- LLM incident summaries come from the provider named in `LLM_PROVIDER`. Only that provider's key is needed. If it is missing or the call fails, the agent uses a rule-based summary.
+
+  | `LLM_PROVIDER` | Key | Model variable | Default model |
+  |---|---|---|---|
+  | `groq` (default) | `GROQ_API_KEY` ([console.groq.com](https://console.groq.com/keys)) | `GROQ_MODEL` | `openai/gpt-oss-20b` |
+  | `nvidia` | `NVIDIA_API_KEY` ([build.nvidia.com](https://build.nvidia.com)) | `NVIDIA_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` |
+  | `anthropic` | `ANTHROPIC_API_KEY` | | `claude-haiku-4-5` |
+
+  Check the real API before relying on it: `uv run python scripts/test_llm_summary.py`
 - `LANGSMITH_API_KEY` enables LangSmith evaluation and tracing. If you are not using LangSmith, set `LANGCHAIN_TRACING_V2=false` in `.env`.
 - The anomaly model is trained on your own camera and is not in the repo: run `uv run python scripts/train_anomaly.py --source 1` once (about 4 minutes of normal scene). Without it, anomaly scoring is skipped.
 - `--fight` downloads the fight model (~345 MB) from the Hugging Face Hub on first use.
@@ -125,7 +133,7 @@ uv run python scripts/analyze_errors.py
 | Crowd analytics | Track-based density, flow and bottleneck analysis, heatmap (NumPy, OpenCV) |
 | Fight detection | VideoMAE-base fine-tuned on RWF-2000 (Hugging Face Transformers) |
 | Anomaly detection | Convolutional autoencoder (PyTorch) |
-| Risk fusion | LangGraph, Claude Haiku 4.5 via langchain-anthropic |
+| Risk fusion | LangGraph; LLM summaries via Groq (default), NVIDIA or Anthropic |
 | Evaluation | LangSmith |
 | Backend | FastAPI, Uvicorn, Pydantic, Redis Streams event publisher |
 | Dashboard | Next.js 16, React 19, Tailwind CSS 4, Recharts |
@@ -162,7 +170,7 @@ The publisher exists and is tested in isolation but is not connected to the live
 
 ## Test suite
 
-95 tests pass; 4 more run only when RWF-2000 is available.
+111 tests pass; 4 more run only when RWF-2000 is available.
 `uv run pytest tests/ -v`
 
 ## Phase progress
